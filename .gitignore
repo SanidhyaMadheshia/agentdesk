@@ -1,0 +1,11 @@
+# Raw benchmark output (large, regenerable). Write-ups in bench/results/ are committed.
+bench/raw/
+# Secrets
+.env
+*.env
+# Python
+.venv/
+__pycache__/
+# Go
+loadgen/loadgen
+gateway/gateway

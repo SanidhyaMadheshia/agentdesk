@@ -1,0 +1,239 @@
+# Commands Log
+
+Every terminal command run for this project, grouped by stage, with what it does and what we learned.
+Commands marked **(you)** needed `sudo` and were run by you. The rest were run by the assistant.
+
+Append new stages at the bottom. Keep the "why" short; it's the part worth learning.
+
+---
+
+## Stage 0. Machine check: "is there a GPU?"
+
+**Goal:** find out what hardware the project can use.
+
+```bash
+nvidia-smi --query-gpu=name,memory.total --format=csv
+```
+Asks the NVIDIA driver for GPU name and memory. It failed with "couldn't communicate with the NVIDIA driver", meaning the driver wasn't loaded, not that the GPU was missing.
+
+```bash
+nproc; free -h
+```
+CPU core count (16) and RAM (15 GB, ~4–6 GB free). RAM limits how many containers you can run.
+
+```bash
+for t in kind kubectl helm docker go python3 uv; do command -v $t; done
+```
+`command -v` prints a tool's path if it's installed. A quick inventory.
+
+## Stage 1. Diagnose the "missing" GPU
+
+**Goal:** find why the driver didn't load.
+
+```bash
+lspci -nn | grep -Ei 'vga|3d|display'
+```
+Lists PCI devices. Showed two GPUs: Intel integrated and **NVIDIA RTX 3050 6GB Laptop**. So the hardware was there.
+
+```bash
+lsmod | grep -E 'nvidia|nouveau'
+```
+Lists loaded kernel modules. Only `nvidia_wmi_ec_backlight` was loaded, not the main `nvidia` module.
+
+```bash
+dpkg -l | grep -E '^ii\s+(nvidia-driver|libnvidia-compute|nvidia-kernel)'
+```
+Shows installed packages. Driver 595 userspace was installed.
+
+```bash
+uname -r
+```
+Running kernel: `7.0.0-38-generic`.
+
+```bash
+mokutil --sb-state
+```
+Secure Boot state. Disabled, so unsigned modules weren't the problem.
+
+```bash
+modprobe -n -v nvidia
+```
+Dry-run of loading the module. Error: "Module nvidia not found in directory /lib/modules/7.0.0-38-generic". **This was the root cause.**
+
+```bash
+for k in /lib/modules/*; do find "$k" -name 'nvidia.ko*'; done
+```
+Checked each installed kernel for the module. Only `7.0.0-34` had it.
+
+```bash
+apt-cache policy linux-modules-nvidia-595-open-$(uname -r)
+```
+Showed the matching module package existed in the repos but wasn't installed.
+
+**Lesson:** NVIDIA's kernel module is built per kernel version. A kernel update without the matching `linux-modules-nvidia-*` package leaves the GPU unusable.
+
+## Stage 2. Fix the driver (you)
+
+```bash
+sudo apt update
+sudo apt install linux-modules-nvidia-595-open-7.0.0-38-generic \
+                 linux-modules-nvidia-595-open-generic-hwe-24.04
+sudo reboot
+```
+Installs the module for the running kernel and the meta-package that tracks future kernels.
+
+Verify:
+```bash
+find /lib/modules/$(uname -r) -name 'nvidia.ko*'
+lsmod | grep ^nvidia
+nvidia-smi
+```
+Module present and loaded; `nvidia-smi` showed the RTX 3050, 6144 MiB, driver 595.99.02, CUDA 13.2.
+
+**Lesson:** use `sudo apt full-upgrade` (not `upgrade`) so the module package follows the kernel.
+
+## Stage 3. Let containers use the GPU
+
+**Goal:** vLLM runs in Docker, so Docker needs GPU access.
+
+NVIDIA Container Toolkit (you):
+```bash
+KEYRING=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+LIST_URL=https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor --yes -o "$KEYRING"
+curl -fsSL "$LIST_URL" | sed "s#deb https://#deb [signed-by=$KEYRING] https://#g" | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+sudo apt update
+sudo apt install -y nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker
+```
+Adds NVIDIA's signed apt repo, installs the toolkit, and writes an `nvidia` runtime into `/etc/docker/daemon.json`.
+
+**Lessons from failed attempts:**
+- A pasted command split across lines broke `sed` ("unterminated `s' command"). Set long values in variables first.
+- `sudo echo ... > file` fails with "Permission denied": the `>` runs in *your* shell, not as root. Use `... | sudo tee file`.
+
+Test:
+```bash
+docker run --rm --gpus all ubuntu:24.04 nvidia-smi
+```
+Failed: "failed to discover GPU vendor from CDI".
+
+Diagnosis:
+```bash
+cat /etc/docker/daemon.json     # nvidia runtime was registered
+ls /var/run/cdi                 # GPU spec (CDI) was generated
+docker context ls               # active context: desktop-linux
+dpkg -l | grep docker-desktop   # only Docker Desktop installed
+systemctl status docker         # "Unit docker.service could not be found"
+```
+**Root cause:** only Docker Desktop was installed. On Linux it runs containers inside a VM that can't see the GPU. The toolkit config was for a native engine that didn't exist.
+
+## Stage 4. Install native Docker Engine (you)
+
+The install was wrapped in a script to avoid paste/redirect problems: `/tmp/install-docker-engine.sh`.
+
+```bash
+bash -n /tmp/install-docker-engine.sh   # syntax check only, runs nothing
+sudo bash /tmp/install-docker-engine.sh
+```
+The script:
+1. Downloads Docker's GPG key to `/etc/apt/keyrings/docker.asc`.
+2. Writes `/etc/apt/sources.list.d/docker.list` as a **single line** (a two-line entry had broken every `apt` command).
+3. `apt-get install docker-ce docker-ce-cli containerd.io docker-buildx-plugin`.
+4. `nvidia-ctk runtime configure --runtime=docker`, then enables and restarts Docker.
+5. `usermod -aG docker $USER` so you can run `docker` without sudo (needs a new login).
+
+Verify:
+```bash
+systemctl is-active docker              # active
+docker context use default              # switch CLI from Docker Desktop to native engine
+sg docker -c 'docker info'              # sg = run with the docker group before re-login
+docker run --rm --gpus all ubuntu:24.04 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+```
+Output: `NVIDIA GeForce RTX 3050 6GB Laptop GPU, 6144 MiB, 595.99.02`. Containers can use the GPU.
+
+**Lesson:** `docker context` decides which daemon the `docker` CLI talks to. `default` = native engine (GPU works), `desktop-linux` = Docker Desktop VM.
+
+## Stage 5. First vLLM run on the GPU
+
+**Goal:** confirm the project's real workload runs.
+
+```bash
+nvidia-smi --query-gpu=name,memory.used,memory.total,compute_cap --format=csv,noheader
+df -h /; free -h
+```
+Compute capability 8.6 (Ampere, supported by vLLM), 309 GB disk free.
+
+First attempt:
+```bash
+docker run -d --name agentdesk-vllm --gpus all -p 8000:8000 --ipc=host \
+  -v ~/.cache/huggingface:/root/.cache/huggingface \
+  vllm/vllm-openai:latest --model Qwen/Qwen3-1.7B \
+  --gpu-memory-utilization 0.85 --max-model-len 8192 \
+  --enable-auto-tool-choice --tool-call-parser hermes
+```
+- `--gpus all`: give the container the GPU.
+- `--ipc=host`: PyTorch uses shared memory between processes; the default 64 MB isn't enough.
+- `-v ~/.cache/huggingface:...`: keep downloaded models on the host so restarts don't re-download.
+- `--gpu-memory-utilization`: fraction of VRAM vLLM may use (weights + KV cache + CUDA graphs).
+- `--max-model-len`: longest prompt + output allowed per request.
+- `--enable-auto-tool-choice --tool-call-parser hermes`: parse Qwen3's tool-call output into OpenAI `tool_calls`.
+
+```bash
+docker logs agentdesk-vllm 2>&1 | grep -E 'Error|KV cache|Model loading'
+```
+Failed: "0.88 GiB KV cache is needed... available KV cache memory (0.39 GiB)". Weights took 3.22 GiB, CUDA graphs and the desktop took the rest.
+
+**Lesson:** vLLM refuses to start if it can't fit even one max-length request in the KV cache.
+
+Second attempt (works):
+```bash
+docker run -d --name agentdesk-vllm --gpus all -p 8000:8000 --ipc=host \
+  -v ~/.cache/huggingface:/root/.cache/huggingface \
+  vllm/vllm-openai:latest Qwen/Qwen3-1.7B \
+  --gpu-memory-utilization 0.92 --max-num-seqs 32 --max-model-len 8192 \
+  --enable-auto-tool-choice --tool-call-parser hermes
+```
+- Model passed as a positional argument (vLLM 0.32 deprecates `--model`).
+- `0.92` gives more VRAM to the KV cache.
+- `--max-num-seqs 32`: fewer concurrent sequences means less memory reserved for CUDA graphs and scheduling.
+
+Result: "GPU KV cache size: 10,688 tokens", 4.8 GB VRAM used.
+
+```bash
+curl -sf localhost:8000/health
+```
+Health endpoint; returns 200 once the model is loaded.
+
+Feature tests (`/tmp/vtest.py`, `/tmp/vtest2.py`, plain Python `urllib` against `/v1/chat/completions`):
+- Guided JSON with `response_format: json_schema` returned valid JSON.
+- ~43 tokens/s single stream.
+- Tool calling: 0/5 with a vague tool description and two tools; 5/5 with a clearer description and one tool.
+
+```bash
+curl -s localhost:8000/metrics | grep -E '^vllm:(prefix_cache_(queries|hits)_total|kv_cache_usage_perc)'
+```
+Prometheus metrics. `prefix_cache_hits_total / prefix_cache_queries_total` = prefix cache hit rate (~81% on repeated system prompts).
+
+**Lesson:** tool descriptions are part of the harness and change the model's behavior. They need evals.
+
+Stop or restart the server:
+```bash
+docker rm -f agentdesk-vllm
+```
+
+## Stage 6. Install Understand-Anything (side tool)
+
+Not part of AgentDesk; listed for completeness.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Egonex-AI/Understand-Anything/main/install.sh -o /tmp/ua-install.sh
+bash /tmp/ua-install.sh kiro
+```
+Downloaded and read the installer before running it, instead of `curl | bash`.
+
+---
+
+## Stage 7. Phase 1 build
+
+See entries below as they are added.
