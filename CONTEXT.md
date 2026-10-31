@@ -149,16 +149,26 @@ Setup notes:
 - Quit Docker Desktop when not needed; its VM reserves RAM.
 - kind has no native GPU support. For GPU pods on Kubernetes use NVIDIA `nvkind` or `minikube --gpus all` (verify current status first).
 
-### Model plan for 6 GB VRAM (estimates, not yet measured)
+### Model plan for 6 GB VRAM
 
-| Role | Model | Approx. VRAM |
+Measured 2026-10-31 (vLLM 0.32.0, see `docs/COMMANDS.md` stage 5 and `bench/results/01-prefix-cache.md`):
+
+| Item | Measured |
+|---|---|
+| Qwen3-1.7B weights (bf16) | 3.22 GiB |
+| KV cache at `--gpu-memory-utilization 0.92 --max-num-seqs 32` | 1.14 GiB = 10,688 tokens (0.85 left only 0.39 GiB and vLLM refused to start at 8k context) |
+| Total VRAM in use | ~4.8 of 6 GB |
+| Single-stream decode | ~31 ms/token (~32 tok/s) |
+| Prefix-cache effect | p95 TTFT −90% to −96.5%, 3.8x throughput at 16 concurrent sessions |
+
+| Role | Model | Notes |
 |---|---|---|
-| Main agent | Qwen3-1.7B, FP16 | ~3.5 GB weights, ~1.5–2 GB left for KV cache and LoRAs |
-| Escalation | Qwen3-4B, 4-bit AWQ | ~2.5–3 GB; cannot run alongside the 1.7B on 6 GB. Swap, or use a rented GPU / hosted API |
+| Main agent | Qwen3-1.7B, bf16 | Fits, as above |
+| Escalation | Qwen3-4B, 4-bit AWQ | Estimate ~2.5–3 GB; cannot run alongside the 1.7B on 6 GB. Swap, or use a rented GPU / hosted API |
 | Simulated user | Same 1.7B, or a cheap hosted model | Prefer a different model so the agent isn't graded by itself |
 | Embeddings | Small embedding model on CPU | Policy RAG |
 
-Suggested vLLM flags: `--gpu-memory-utilization 0.85 --max-model-len 8192 --enable-auto-tool-choice --tool-call-parser hermes`, plus `--enable-lora` from phase 4.
+Working vLLM flags (in `serving/compose.yaml`): `--gpu-memory-utilization 0.92 --max-num-seqs 32 --max-model-len 8192 --enable-auto-tool-choice --tool-call-parser hermes`, plus `--enable-lora` from phase 4.
 
 ## 8. vLLM features used
 
@@ -207,26 +217,16 @@ Each phase ends with a measured number written to `bench/results/`.
 | 7 | Kubernetes with GPU, vLLM + llm-d scheduler, multi-tenant fairness, autoscaling on queue depth. Full stack: harness → vllm-sr → llm-d → vLLM | Hand-written router vs llm-d; noisy-tenant fairness test |
 | 8 | OpenTelemetry traces per agent step and model call, cost-per-tenant dashboard, eval gate in CI, game day (kill replica mid-stream, saturate GPU), postmortem, one small upstream PR to vLLM / llm-d / vllm-sr / Gateway API Inference Extension | Dashboard, CI gate blocking a bad prompt change, postmortem, PR link |
 
-### Phase 1 starting point
+### Phase 1 status: done (2026-10-31)
 
 ```bash
-docker run --rm --gpus all -p 8000:8000 --ipc=host \
-  -v ~/.cache/huggingface:/root/.cache/huggingface \
-  vllm/vllm-openai:latest \
-  --model Qwen/Qwen3-1.7B \
-  --gpu-memory-utilization 0.85 --max-model-len 8192 \
-  --enable-auto-tool-choice --tool-call-parser hermes
+make up                          # vLLM via serving/compose.yaml, waits for healthy
+make test                        # go vet + unit tests for loadgen
+make bench C=4 S=8               # one load run, summary printed
+bench/exp01-prefix-cache.sh      # full experiment 01
 ```
 
-Smoke test:
-
-```bash
-curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"Qwen/Qwen3-1.7B","messages":[{"role":"user","content":"hi"}]}'
-curl -s localhost:8000/metrics | grep -E 'kv_cache|prefix|num_requests'
-```
-
-Phase 1 is done when you can state: "prefix caching cut p95 TTFT by X% at Y concurrency on agent-shaped traffic" and explain why.
+Result: prefix caching cut p95 TTFT by 90% (c=1, c=4) and 96.5% (c=16) on agent-shaped traffic. See `bench/results/01-prefix-cache.md`.
 
 ## 10. Key metrics
 

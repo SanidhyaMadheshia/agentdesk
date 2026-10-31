@@ -236,4 +236,57 @@ Downloaded and read the installer before running it, instead of `curl | bash`.
 
 ## Stage 7. Phase 1 build
 
-See entries below as they are added.
+**Goal:** a reproducible serving setup, a load generator, and the first measured result.
+
+Tool versions:
+```bash
+go version; python3 --version; uv --version; docker compose version
+```
+Go 1.27.2, Python 3.12.3, uv 0.8.22, Compose v5.6.0.
+
+Repo and serving:
+```bash
+git init -b main
+docker compose -f serving/compose.yaml config -q   # validate compose syntax without starting anything
+docker tag vllm/vllm-openai:latest vllm/vllm-openai:v0.32.0
+```
+Compose pins `vllm/vllm-openai:v0.32.0`. `latest` changes over time, and a moving image makes benchmarks incomparable. The tag was applied to the already-downloaded image (the logs reported version 0.32.0) so nothing re-downloads.
+
+```bash
+make up        # docker compose up -d --wait: starts vLLM, blocks until the healthcheck passes (~60 s)
+make health    # curl /health
+make down      # stop and remove the container
+make logs      # follow vLLM logs
+```
+`--wait` uses the compose `healthcheck`, so scripts don't need sleep loops.
+
+Load generator:
+```bash
+cd loadgen && go mod init agentdesk/loadgen   # create the Go module (no dependencies, stdlib only)
+gofmt -w .                                    # standard Go formatting
+make test                                     # go vet ./... && go test ./...
+```
+`go vet` catches suspicious code (wrong printf verbs, copied locks); `go test` runs `loadgen_test.go`.
+
+```bash
+make bench C=2 S=2 OUT=bench/raw/smoke.jsonl
+```
+Smoke run: 14 requests, 0 failed, 89.9% prefix-cache hit rate. Each JSON line holds one request's TTFT, ITL, token counts and error.
+
+Experiment 01:
+```bash
+chmod +x bench/exp01-prefix-cache.sh
+bash -n bench/exp01-prefix-cache.sh          # syntax check
+nohup bench/exp01-prefix-cache.sh > bench/raw/exp01.out 2>&1 &
+```
+Runs prefix cache off then on, at concurrency 1/4/16; `nohup ... &` keeps it running in the background. Takes ~15 minutes.
+
+**Bug hit and fixed:** the first run stopped silently after starting the server. The line `docker logs ... | grep -m1 ...` was the cause: `grep -m1` exits after the first match, `docker logs` gets SIGPIPE writing to the closed pipe, and with `set -o pipefail` that non-zero exit aborts the script. Fix: let grep read everything, then `tail`.
+
+Useful while it runs:
+```bash
+curl -s localhost:8000/metrics | grep -E '^vllm:num_requests_(running|waiting)'   # how many requests run vs queue
+nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv -l 2              # GPU memory and load every 2 s
+```
+
+Result: p95 TTFT −90% (c=1, c=4) and −96.5% (c=16); 3.8x throughput at c=16. See `bench/results/01-prefix-cache.md`.
