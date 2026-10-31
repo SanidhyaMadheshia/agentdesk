@@ -19,10 +19,18 @@ class Settings:
     turn_timeout_s: float = 60.0
     temperature: float = 0.7  # Qwen3 recommends 0.7 / top_p 0.8 for non-thinking mode
     top_p: float = 0.8
+    # Phase-3 harness switches, so each change can be measured on its own (bench/results/03).
+    prompt_version: str = "v2"  # "v1" = phase-2 prompt
+    act_guard: bool = True  # re-sample replies that promise an action but call no tool
+    require_quotes: bool = True  # refund needs the customer's own words saying "unused"
 
     @classmethod
     def from_env(cls) -> "Settings":
         env = os.environ
+
+        def flag(name, default):
+            return env.get(name, "1" if default else "0").lower() in ("1", "true", "yes")
+
         s = cls(
             llm_url=env.get("AGENTDESK_LLM_URL", cls.llm_url),
             model=env.get("AGENTDESK_MODEL", cls.model),
@@ -31,7 +39,12 @@ class Settings:
             max_tokens=int(env.get("AGENTDESK_MAX_TOKENS", cls.max_tokens)),
             turn_timeout_s=float(env.get("AGENTDESK_TURN_TIMEOUT_S", cls.turn_timeout_s)),
             temperature=float(env.get("AGENTDESK_TEMPERATURE", cls.temperature)),
+            prompt_version=env.get("AGENTDESK_PROMPT", cls.prompt_version),
+            act_guard=flag("AGENTDESK_ACT_GUARD", cls.act_guard),
+            require_quotes=flag("AGENTDESK_REQUIRE_QUOTES", cls.require_quotes),
         )
         if s.max_steps < 1 or s.max_tokens < 1 or s.turn_timeout_s <= 0:
             raise ValueError(f"limits must be positive: {s}")
+        if s.prompt_version not in ("v1", "v2"):
+            raise ValueError(f"AGENTDESK_PROMPT must be v1 or v2, got {s.prompt_version!r}")
         return s

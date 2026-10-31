@@ -4,6 +4,7 @@ Changes are rolled back on exit unless --commit is given, so experimenting never
 """
 
 import argparse
+import uuid
 
 from agentdesk import db
 from agentdesk.agent import run_turn
@@ -27,8 +28,9 @@ def main() -> None:
         row = conn.execute("SELECT name FROM shopco.customers WHERE id = %s", (a.customer_id,)).fetchone()
         if row is None:
             raise SystemExit(f"unknown customer {a.customer_id}")
-        ctx = ToolContext(conn, a.customer_id, TODAY)
-        msgs = [{"role": "system", "content": system_prompt(a.customer_id, row[0], TODAY.isoformat())}]
+        ctx = ToolContext(conn, a.customer_id, TODAY, f"cli-{uuid.uuid4()}", require_quotes=s.require_quotes)
+        prompt = system_prompt(a.customer_id, row[0], TODAY.isoformat(), s.prompt_version)
+        msgs = [{"role": "system", "content": prompt}]
         print(f"Chatting as {row[0]} ({a.customer_id}). Ctrl-D to quit.")
         try:
             while True:

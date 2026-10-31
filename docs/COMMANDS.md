@@ -369,3 +369,50 @@ docker exec agentdesk-db psql -tA -U agentdesk -d shopco -c "select count(*) fro
 **Bug hit and fixed:** the first smoke eval reported A10002 as already cancelled and A10001 as already refunded. In psycopg 3, `conn.transaction()` when no transaction is open starts a *top-level* transaction and **commits** on exit; the `rollback()` afterwards had nothing left to undo. Tests had been committing real refunds. Fix: callers open `conn.transaction(force_rollback=True)` around the whole conversation (tool calls become savepoints inside it), the registry raises if a tool runs outside a transaction, and the test session asserts the DB still equals the seed at the end.
 
 Result: 76/100 trials pass, pass^5 14/20. Biggest failure: the model *says* it will act but doesn't call the tool. See `bench/results/02-shopco-baseline.md`.
+
+## Stage 10. Phase 3: harness hardening
+
+**Goal:** fix the phase-2 failures and measure each fix on its own.
+
+New commands:
+```bash
+make db-reset                                  # now also creates the agentdesk schema (audit log)
+cd harness && uv run agentdesk-approve list    # pending refund requests over 200 USD
+uv run agentdesk-approve approve 3 --as alice  # pending -> approved, inserts the refund (commits)
+uv run agentdesk-approve reject 3 --as alice   # pending -> rejected
+```
+
+Switches (environment variables read once by `Settings.from_env()`):
+```bash
+AGENTDESK_PROMPT=v1|v2           # system prompt version
+AGENTDESK_ACT_GUARD=0|1          # re-sample "announce without acting" replies with tool_choice=required
+AGENTDESK_REQUIRE_QUOTES=0|1     # refund tool checks the customer said "unused"
+AGENTDESK_PROMPT=v1 AGENTDESK_ACT_GUARD=0 make eval TRIALS=5   # env prefix applies to one command only
+```
+
+Smoke runs on just the failing tasks before paying for a full run:
+```bash
+cd harness && uv run agentdesk-eval --trials 2 --tasks T02,T05,T06,T11,T13,T19,T20 --out ../bench/raw/exp03/smoke.jsonl
+```
+The smoke run caught two bugs before the full experiment (quote substring inside "I don't know if the item is unused"; a tools.py edit that never applied because the formatter had rewrapped the text).
+
+Full experiment (four configs, each adding one change, 100 conversations each, ~7 minutes):
+```bash
+bench/exp03-harness.sh
+mkdir -p bench/raw/exp03/attempt1 && mv bench/raw/exp03/[ABCD].* bench/raw/exp03/attempt1/   # keep the first attempt
+```
+
+Checking the audit log (empty after evals and tests, because they roll back):
+```bash
+docker exec agentdesk-db psql -tA -U agentdesk -d shopco -c "select count(*) from agentdesk.tool_calls"
+docker exec agentdesk-db psql -U agentdesk -d shopco -c "select conversation_id, tool, ok, result from agentdesk.tool_calls order by id desc limit 5"
+```
+
+**Gotcha: Docker context switched under us.** Mid-session, `docker ps` stopped showing the AgentDesk containers; they looked deleted. They were fine. The CLI context had changed to `desktop-linux` (Docker Desktop started for another project), so `docker` was talking to a different daemon.
+```bash
+docker context show                    # which daemon the CLI talks to
+docker --context default ps            # ask the native engine explicitly
+```
+Fix: the Makefile and bench scripts now `export DOCKER_CONTEXT=default`. That environment variable overrides `docker context use` for those commands only.
+
+Result: 66 → 77 → 81 → 79 (prompt v2, act guard, unused check). See `bench/results/03-harness-hardening.md`.

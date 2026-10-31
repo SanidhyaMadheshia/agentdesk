@@ -7,7 +7,7 @@ from decimal import Decimal
 import httpx2  # the HTTP library openai 3.x ships with; used only to build fake errors
 import openai
 
-from agentdesk.agent import FALLBACK_REPLY, Stop, run_turn
+from agentdesk.agent import FALLBACK_REPLY, Stop, announces_action, run_turn
 from agentdesk.config import Settings
 from agentdesk.evals.grader import grade
 from agentdesk.evals.tasks import TASKS, Task
@@ -19,10 +19,11 @@ class FakeLLM:
     """Returns scripted replies in order; an Exception in the script is raised instead."""
 
     def __init__(self, script):
-        self.script, self.calls = list(script), 0
+        self.script, self.calls, self.choices = list(script), 0, []
 
-    def chat(self, messages, tools, timeout):
+    def chat(self, messages, tools, timeout, tool_choice="auto"):
         self.calls += 1
+        self.choices.append(tool_choice)
         item = self.script.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -106,6 +107,7 @@ BEFORE = {
     "order_status": {"A10001": "delivered", "A10002": "processing"},
     "refunds": [("A10013", Decimal("120.00"))],
     "credits": [],
+    "requests": [],
 }
 
 
@@ -137,3 +139,66 @@ def test_grade_reply_checks():
 
 def test_task_ids_unique_and_twenty():
     assert len({t.id for t in TASKS}) == len(TASKS) == 20
+
+
+# --- announce-without-acting guard (phase 3) ----------------------------------------------------
+
+
+def test_guard_resamples_with_required_tool_choice(ctx_for):
+    llm = FakeLLM(
+        [
+            text("Let me check the order for you."),  # announces, no tool call (bench/results/02 T13)
+            tool_call("lookup_order", {"order_id": "A10002"}),
+            text("It's processing."),
+        ]
+    )
+    msgs = [{"role": "user", "content": "status of A10002?"}]
+    r = run_turn(llm, registry, ctx_for("C001"), msgs, S)
+    assert r.stop == Stop.REPLIED and r.guard_trips == 1 and r.tool_calls[0].ok
+    assert llm.choices == ["auto", "required", "auto"]
+    # the announcing reply was dropped from history, so the model never "sees" itself stalling
+    assert not any(m.get("content") == "Let me check the order for you." for m in msgs)
+
+
+def test_guard_trips_once_per_turn(ctx_for):
+    s = Settings(max_steps=6, max_tokens=1000, turn_timeout_s=5)
+    llm = FakeLLM(
+        [
+            text("Let me check."),
+            tool_call("lookup_order", {"order_id": "A10002"}),
+            text("Let me check again."),  # second announcement in the same turn: accepted as the reply
+        ]
+    )
+    r = run_turn(llm, registry, ctx_for("C001"), [], s)
+    assert r.guard_trips == 1 and r.reply == "Let me check again."
+
+
+def test_guard_off(ctx_for):
+    s = Settings(max_steps=3, max_tokens=1000, turn_timeout_s=5, act_guard=False)
+    r = run_turn(FakeLLM([text("Let me check.")]), registry, ctx_for("C001"), [], s)
+    assert r.guard_trips == 0 and r.reply == "Let me check."
+
+
+def test_customer_messages_recorded_for_tools(ctx_for):
+    ctx = ctx_for("C001", said=())
+    run_turn(FakeLLM([text("ok")]), registry, ctx, [{"role": "user", "content": "it is unused"}], S)
+    assert ctx.customer_messages == ["it is unused"]
+
+
+def test_announces_action_patterns():
+    for t in [
+        "Let me check the order for you.",
+        "We offer a 10% store credit for this delay.",
+        "I'll process the refund now.",
+        "I need to look up the order.",
+        "Since it's unused, a refund can be processed.",
+    ]:
+        assert announces_action(t), t
+    for t in [
+        "Your order A10002 is processing.",
+        "Your refund of 49.99 USD has been issued.",
+        "A human will review your refund request.",
+        "",
+        None,
+    ]:
+        assert not announces_action(t), t

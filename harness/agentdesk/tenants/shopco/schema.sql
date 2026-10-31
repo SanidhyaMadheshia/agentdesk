@@ -53,3 +53,22 @@ CREATE TABLE store_credits (
     amount_usd  numeric(10, 2) NOT NULL CHECK (amount_usd > 0),
     UNIQUE (order_id)                 -- policy: one late-delivery credit per order, enforced by the DB
 );
+
+-- Refunds above the approval threshold become requests a human decides on. A small explicit state
+-- machine:   pending --approve--> approved (refund row inserted in the same transaction)
+--            pending --reject---> rejected
+-- Transitions are UPDATE ... WHERE status = 'pending', so a request can be decided exactly once even
+-- if two approvers click at the same time (agentdesk/tenants/shopco/approvals.py).
+CREATE TABLE refund_requests (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    order_id    text NOT NULL REFERENCES orders(id),
+    customer_id text NOT NULL REFERENCES customers(id),
+    amount_usd  numeric(10, 2) NOT NULL CHECK (amount_usd > 0),
+    reason      text NOT NULL,
+    status      text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    decided_by  text,
+    decided_at  timestamptz,
+    CHECK ((status = 'pending') = (decided_by IS NULL))
+);
+-- At most one open request per order: asking twice returns the existing request.
+CREATE UNIQUE INDEX refund_requests_one_pending ON refund_requests (order_id) WHERE status = 'pending';

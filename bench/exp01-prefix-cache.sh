@@ -2,6 +2,7 @@
 # Experiment 01: prefix caching on vs off, at concurrency 1, 4, 16.
 # Usage: bench/exp01-prefix-cache.sh   (from repo root; restarts the vLLM container twice)
 set -euo pipefail
+export DOCKER_CONTEXT=${DOCKER_CONTEXT:-default} # native engine (GPU), not Docker Desktop
 cd "$(dirname "$0")/.."
 
 OUT=bench/raw/exp01

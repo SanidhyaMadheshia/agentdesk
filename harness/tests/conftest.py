@@ -35,4 +35,8 @@ def conn(settings):
 
 @pytest.fixture
 def ctx_for(conn):
-    return lambda customer: ToolContext(conn, customer, TODAY)
+    # Default conversation in which the customer has stated the item is unused (for refund tests).
+    def make(customer, said=("It's unused, still sealed.",), conversation="test"):
+        return ToolContext(conn, customer, TODAY, conversation, list(said))
+
+    return make

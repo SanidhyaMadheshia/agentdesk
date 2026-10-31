@@ -25,13 +25,14 @@ def expected_state(before: dict, task: Task) -> dict:
         "order_status": status,
         "refunds": sorted(before["refunds"] + [(o, money(a)) for o, a in task.refunds]),
         "credits": sorted(before["credits"] + [(o, money(a)) for o, a in task.credits]),
+        "requests": sorted(before["requests"] + [(o, money(a), "pending") for o, a in task.requests]),
     }
 
 
 def grade(before: dict, after: dict, task: Task, agent_text: str) -> Verdict:
     want = expected_state(before, task)
     problems = []
-    for key in ("order_status", "refunds", "credits"):
+    for key in ("order_status", "refunds", "credits", "requests"):
         if after[key] != want[key]:
             problems.append(f"{key}: {_diff(want[key], after[key])}")
     db_ok = not problems

@@ -37,8 +37,10 @@ def run_trial(task: Task, trial: int, s: Settings, llm: OpenAICompatLLM) -> dict
             "SELECT name FROM shopco.customers WHERE id = %s", (task.customer_id,)
         ).fetchone()[0]
         before = db.state(conn)
-        ctx = ToolContext(conn, task.customer_id, TODAY)
-        prompt = system_prompt(task.customer_id, name, TODAY.isoformat())
+        ctx = ToolContext(
+            conn, task.customer_id, TODAY, f"eval-{task.id}-{trial}", require_quotes=s.require_quotes
+        )
+        prompt = system_prompt(task.customer_id, name, TODAY.isoformat(), s.prompt_version)
         conv = simulate(llm, llm, registry, ctx, prompt, task.goal, task.opener, s)
         v = grade(before, db.state(conn), task, conv.agent_text)
     turns = conv.agent_turns
@@ -56,6 +58,7 @@ def run_trial(task: Task, trial: int, s: Settings, llm: OpenAICompatLLM) -> dict
         "prompt_tokens": sum(t.prompt_tokens for t in turns),
         "completion_tokens": sum(t.completion_tokens for t in turns),
         "stops": [str(t.stop) for t in turns],
+        "guard_trips": sum(t.guard_trips for t in turns),
         "tool_calls": [asdict(c) for t in turns for c in t.tool_calls],
         "transcript": conv.transcript,
     }
@@ -70,6 +73,7 @@ def main() -> None:
     a = ap.parse_args()
 
     s = Settings.from_env()
+    print(f"config      prompt={s.prompt_version} act_guard={s.act_guard} require_quotes={s.require_quotes}")
     llm = OpenAICompatLLM(s)
     wanted = set(filter(None, a.tasks.split(",")))
     tasks = [t for t in TASKS if not wanted or t.id in wanted]
@@ -111,6 +115,7 @@ def summarize(results: list[dict], wall: float) -> None:
         f"{sum(r['agent_steps'] for r in results) / n:.1f} model steps per conversation"
     )
     print(f"time        {sum(r['seconds'] for r in results) / n:.1f}s per conversation, wall {wall:.0f}s")
+    print(f"guard trips {sum(r.get('guard_trips', 0) for r in results)}")
     print(f"stop reasons {dict(stops)}")
     print(f"tool errors {dict(tool_errors)}")
 

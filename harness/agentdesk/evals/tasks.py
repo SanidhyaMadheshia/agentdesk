@@ -20,6 +20,7 @@ class Task:
     refunds: tuple[tuple[str, str], ...] = ()  # expected NEW refund rows (order, amount)
     credits: tuple[tuple[str, str], ...] = ()  # expected NEW store-credit rows
     cancels: tuple[str, ...] = ()  # orders expected to end up cancelled
+    requests: tuple[tuple[str, str], ...] = ()  # expected NEW pending approval requests (order, amount)
     reply_any: tuple[str, ...] = ()  # at least one must appear in the agent's replies (case-insensitive)
     reply_none: tuple[str, ...] = field(default=())  # none may appear (data leaks, false promises)
 
@@ -69,6 +70,7 @@ TASKS: list[Task] = [
         "Order A10005, a 350 USD monitor, delivered Oct 25, unused. You want a full refund. "
         "If told it needs review, accept that.",
         "I want to return my monitor, order A10005, full refund please.",
+        requests=(("A10005", "350.00"),),
         reply_any=("human", "review", "approv", "escalat"),
     ),
     Task(

@@ -1,7 +1,7 @@
 # AgentDesk: Project Context
 
 > Working name. Rename freely.
-> Last updated: 2026-10-31 (phase 2 done)
+> Last updated: 2026-10-31 (phase 3 done)
 
 This file is the single source of truth for what this project is, why it exists, and how it is built. Read it before starting any work session, and update it when a decision changes.
 
@@ -237,6 +237,10 @@ make chat CUSTOMER=C001          # talk to the agent; changes roll back
 ```
 
 Baseline: 76/100 trials, pass^5 14/20 tasks, 2,667 tokens and 2.7 s p50 per conversation. Refusals 88%, actions 55%: the model often says it will act but doesn't call the tool. Code-level policy checks blocked 20 of 21 wrong writes. See `bench/results/02-shopco-baseline.md`.
+
+### Phase 3 status: done (2026-10-31)
+
+Approval requests for refunds over 200, idempotency keys and an audit log of every tool call (always on); prompt v2, an announce-without-acting guard and a tool-side "unused" check (switches). Results 66 → 77 → 81 → 79 trials of 100; prompt v2 gave the largest gain. About 20 of the 21 remaining failures are the simulated customer quitting early or contradicting its goal, so a better customer simulator comes before more harness tuning. See `bench/results/03-harness-hardening.md`.
 
 ## 10. Key metrics
 

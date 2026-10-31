@@ -78,19 +78,19 @@ Baseline: 76/100 trials, pass^5 14/20. Code: `harness/agentdesk/`; run with `mak
 | 2.5 | Simulated user: scripted customer goal → drives a conversation | 1 conversation runs end-to-end |
 | 2.6 | 20 eval tasks, graded by comparing final DB state with expected | `make eval` prints success rate |
 
-## Phase 3: Harness hardening (next)
+## Phase 3: Harness hardening (done 2026-10-31, `bench/results/03-harness-hardening.md`)
 
-Driven by the phase 2 failures. Each change is measured alone against the baseline (5 trials × 20 tasks).
+Additive ablation, 100 conversations per config: v1 66 → prompt v2 77 → act guard 81 → unused check 79.
 
-| # | Task | Targets |
+| # | Task | Status |
 |---|---|---|
-| 3.1 | "Announce without acting" detector: reply promises an action but has no tool call → re-prompt once | T05, T11, T13, T20 |
-| 3.2 | Prompt fixes: explicit boundaries ("200.00 or less is allowed"), "call the tool in the same turn" | T11, T05 |
-| 3.3 | Money facts from confirmations, not model booleans: `item_unused` must quote a customer message | T19 |
-| 3.4 | Constrained tool calls (vLLM guided decoding) vs validate-and-retry; measure parse failures | all |
-| 3.5 | Approval as a state machine: `needs_approval` pauses the conversation, a human approves/rejects, it resumes | T06 |
-| 3.6 | Idempotency keys on write tools + audit log table | retries never double-pay |
-| 3.7 | Separate customer model (or scripted replies) to remove simulator noise | eval quality |
+| 3.1 | Act guard: announcing reply with no tool call → re-sample with `tool_choice=required`, once per turn | done (+4) |
+| 3.2 | Prompt v2: explicit boundaries, act in the same reply, large refunds go through the tool | done (+11) |
+| 3.3 | "Unused" read by the tool from the customer's messages (first try, model-supplied quote, failed: paraphrasing) | done (blocks model-invented facts) |
+| 3.4 | Constrained tool calls vs validate-and-retry | partly: the guard uses vLLM constrained decoding; no full comparison yet |
+| 3.5 | Approval state machine (pending → approved/rejected, compare-and-set) + `agentdesk-approve` CLI | done (T06 0/5 → 5/5) |
+| 3.6 | Idempotency keys on write tools + audit log of every call | done |
+| 3.7 | Reliable simulated customer (scripted, or a stronger model for that role) | **next**: ~20 of 21 remaining failures come from the simulator |
 
 ## Phase 4: Three tenants + LoRA
 

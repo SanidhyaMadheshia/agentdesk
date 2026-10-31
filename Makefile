@@ -1,3 +1,7 @@
+# GPU containers live on the native engine; pin it so a Docker Desktop context switch (used by
+# other projects) does not silently send these commands to the wrong daemon. Override if needed.
+export DOCKER_CONTEXT ?= default
+
 COMPOSE := docker compose -f serving/compose.yaml
 VLLM    := http://localhost:8000
 
