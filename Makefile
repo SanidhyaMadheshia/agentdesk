@@ -1,7 +1,7 @@
 COMPOSE := docker compose -f serving/compose.yaml
 VLLM    := http://localhost:8000
 
-.PHONY: up up-nocache down logs health test bench
+.PHONY: up up-nocache down logs health test bench db-up db-reset eval chat
 
 up:            ## start vLLM (prefix caching on) and wait until healthy
 	$(COMPOSE) up -d --wait
@@ -20,6 +20,19 @@ health:
 
 test:
 	cd loadgen && go vet ./... && go test ./...
+	cd harness && uv run ruff check . && uv run pytest -q
+
+db-up:         ## start Postgres (tenant data) on :5433
+	docker compose -f harness/compose.yaml up -d --wait
+
+db-reset:      ## recreate the shopco schema with seed data
+	cd harness && uv run python -c "from agentdesk import db, config; db.reset(config.Settings.from_env().database_url)"
+
+eval:          ## usage: make eval TRIALS=3 TASKS=T01,T02
+	cd harness && uv run agentdesk-eval --trials $(or $(TRIALS),3) $(if $(TASKS),--tasks $(TASKS))
+
+chat:          ## usage: make chat CUSTOMER=C001
+	cd harness && uv run agentdesk-chat $(or $(CUSTOMER),C001)
 
 bench:         ## usage: make bench C=4 S=8 OUT=bench/raw/run.jsonl
 	cd loadgen && go run . -url $(VLLM) -concurrency $(or $(C),4) -sessions $(or $(S),8) -out ../$(or $(OUT),bench/raw/run.jsonl)

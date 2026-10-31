@@ -1,3 +1,14 @@
+// stream.go: talking to vLLM and timing each request.
+//
+// How a streaming chat completion works:
+//  1. We POST the whole conversation (system prompt + history) with "stream": true.
+//  2. vLLM runs PREFILL: it processes every prompt token once to fill the KV cache.
+//     Prefill time is most of the time-to-first-token (TTFT). Prefix caching skips
+//     prefill for tokens it has already seen, which is what experiment 01 measured.
+//  3. vLLM then runs DECODE: one new token per step. Each token arrives as a
+//     server-sent event (SSE) line: `data: {json}`. The gap between tokens is the
+//     inter-token latency (ITL).
+//  4. A final event carries token counts (`usage`), then `data: [DONE]`.
 package main
 
 import (
@@ -47,6 +58,8 @@ type streamChunk struct {
 // content delta and returns the usage block that arrives last when stream_options.include_usage is set.
 func readStream(r io.Reader, onToken func(string)) (usage, error) {
 	var u usage
+	// Scanner reads line by line as bytes arrive, so tokens are timed when they land, not at the end.
+	// Its default 64 KB line limit is fine: each SSE line holds one token's delta.
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		data, ok := strings.CutPrefix(sc.Text(), "data:")
@@ -90,6 +103,8 @@ type client struct {
 // chat sends one streaming chat completion and returns its timings plus the reply text.
 func (c *client) chat(ctx context.Context, msgs []message) (record, string) {
 	var rec record
+	// Per-request deadline layered on the parent ctx: Ctrl-C (parent) or a hung server (timeout)
+	// both abort the HTTP call and close the connection.
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -130,6 +145,8 @@ func (c *client) chat(ctx context.Context, msgs []message) (record, string) {
 		return rec, ""
 	}
 
+	// TTFT = start -> first content token (queueing + prefill + one decode step).
+	// ITL  = (last token - first token) / (tokens - 1): average decode step as the client sees it.
 	var reply strings.Builder
 	var first, last time.Time
 	u, err := readStream(resp.Body, func(tok string) {
@@ -156,6 +173,8 @@ func (c *client) chat(ctx context.Context, msgs []message) (record, string) {
 
 // runSession plays one conversation turn by turn, feeding each reply back into the history.
 func runSession(ctx context.Context, c *client, s *session, out chan<- record) {
+	// The history only grows: turn N's prompt = turn N-1's prompt + reply + new message.
+	// So everything before the new message is a prefix vLLM has already cached.
 	history := []message{{"system", systemPrompt}}
 	for turn := range s.turns {
 		history = append(history, s.userTurn(turn))

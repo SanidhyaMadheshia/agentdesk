@@ -92,6 +92,11 @@ func run(ctx context.Context, cfg config) error {
 	}
 	slog.Info("starting", "concurrency", cfg.concurrency, "sessions", cfg.sessions, "seed", cfg.seed)
 
+	// Bounded worker pool:
+	//   producer goroutine --jobs(session ids)--> N workers --out(records)--> this goroutine
+	// N = concurrency, so at most N sessions talk to vLLM at once. Unbuffered channels give
+	// backpressure for free: nobody runs ahead of the slowest stage.
+	// Only this goroutine touches recs and the file, so no mutex is needed.
 	start := time.Now()
 	jobs, out := make(chan int), make(chan record)
 	var wg sync.WaitGroup
@@ -112,6 +117,7 @@ func run(ctx context.Context, cfg config) error {
 			}
 		}
 	}()
+	// Close `out` only after every worker returns; that ends the `range out` loop below.
 	go func() { wg.Wait(); close(out) }()
 
 	var recs []record
@@ -129,6 +135,8 @@ func run(ctx context.Context, cfg config) error {
 	}
 	wall := time.Since(start)
 
+	// vLLM counters are cumulative since server start, so the rate for this run is
+	// (hits_after - hits_before) / (queries_after - queries_before). Both count prompt tokens.
 	hitRate := math.NaN()
 	if metricsErr == nil {
 		// Background context: still read final counters after Ctrl-C.

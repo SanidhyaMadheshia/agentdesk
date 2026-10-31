@@ -13,6 +13,8 @@ import (
 )
 
 // percentile returns the nearest-rank p-th percentile (0 < p <= 100) of sorted values, or NaN if empty.
+// Nearest-rank always returns a value that was actually observed (no interpolation), which is what
+// you want for latency: "p95 = 535 ms" means a real request took 535 ms.
 func percentile(sorted []float64, p float64) float64 {
 	if len(sorted) == 0 {
 		return math.NaN()

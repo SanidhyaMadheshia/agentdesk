@@ -1,0 +1,20 @@
+# Postgres for tenant data (orders, refunds, ...). Separate from serving/compose.yaml so
+# restarting vLLM for experiments never touches the database.
+services:
+  db:
+    image: postgres:18
+    container_name: agentdesk-db
+    environment:
+      POSTGRES_USER: agentdesk
+      POSTGRES_PASSWORD: agentdesk # local dev only; real deployments read this from a secret
+      POSTGRES_DB: shopco
+    ports: ["5433:5432"] # 5432 may be taken by other local projects
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "agentdesk", "-d", "shopco"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+volumes:
+  pgdata:

@@ -50,7 +50,7 @@ agentdesk/
 
 ---
 
-## Phase 1: Serving baseline (current)
+## Phase 1: Serving baseline (done 2026-10-31, `bench/results/01-prefix-cache.md`)
 
 **Question:** how much does prefix caching help agent-shaped traffic on this GPU?
 
@@ -65,20 +65,32 @@ agentdesk/
 
 **Phase done when:** you can say "prefix caching changed p95 TTFT by X% at concurrency Y" and explain why.
 
-## Phase 2: First tenant + agent loop
+## Phase 2: First tenant + agent loop (done 2026-10-31, `bench/results/02-shopco-baseline.md`)
+
+Baseline: 76/100 trials, pass^5 14/20. Code: `harness/agentdesk/`; run with `make db-up`, `make eval`, `make chat`.
 
 | # | Task | Done when |
 |---|---|---|
-| 2.1 | Postgres in compose; ShopCo schema (customers, orders, refunds) + seed data | `make db-seed` loads fixtures |
+| 2.1 | Postgres in compose; ShopCo schema (customers, orders, refunds) + seed data | `make db-reset` loads fixtures |
 | 2.2 | Harness (Python, `uv`): agent loop calling vLLM, max iterations, max tokens, timeout | Loop stops on every limit, tested |
 | 2.3 | Tool registry: name → JSON schema + handler; arguments validated with Pydantic before execution | Invalid args never reach a handler (test) |
-| 2.4 | ShopCo tools: `lookup_order`, `track_shipment`, `issue_refund`, `cancel_order` | Each has a unit test against the seeded DB |
+| 2.4 | ShopCo tools: `lookup_order`, `track_shipment`, `issue_refund`, `cancel_order`, `issue_store_credit` | Each has a unit test against the seeded DB |
 | 2.5 | Simulated user: scripted customer goal → drives a conversation | 1 conversation runs end-to-end |
 | 2.6 | 20 eval tasks, graded by comparing final DB state with expected | `make eval` prints success rate |
 
-## Phase 3: Harness hardening
+## Phase 3: Harness hardening (next)
 
-Constrained tool calls vs validate-and-retry, loop detection, guardrails (refund limits from policy), approval pause/resume as an explicit state machine, idempotency keys on risky tools, audit log table. Measure parse failures, retries and success rate before/after each change.
+Driven by the phase 2 failures. Each change is measured alone against the baseline (5 trials × 20 tasks).
+
+| # | Task | Targets |
+|---|---|---|
+| 3.1 | "Announce without acting" detector: reply promises an action but has no tool call → re-prompt once | T05, T11, T13, T20 |
+| 3.2 | Prompt fixes: explicit boundaries ("200.00 or less is allowed"), "call the tool in the same turn" | T11, T05 |
+| 3.3 | Money facts from confirmations, not model booleans: `item_unused` must quote a customer message | T19 |
+| 3.4 | Constrained tool calls (vLLM guided decoding) vs validate-and-retry; measure parse failures | all |
+| 3.5 | Approval as a state machine: `needs_approval` pauses the conversation, a human approves/rejects, it resumes | T06 |
+| 3.6 | Idempotency keys on write tools + audit log table | retries never double-pay |
+| 3.7 | Separate customer model (or scripted replies) to remove simulator noise | eval quality |
 
 ## Phase 4: Three tenants + LoRA
 

@@ -1,7 +1,7 @@
 # AgentDesk: Project Context
 
 > Working name. Rename freely.
-> Last updated: 2026-10-31 (added vLLM Semantic Router)
+> Last updated: 2026-10-31 (phase 2 done)
 
 This file is the single source of truth for what this project is, why it exists, and how it is built. Read it before starting any work session, and update it when a decision changes.
 
@@ -227,6 +227,16 @@ bench/exp01-prefix-cache.sh      # full experiment 01
 ```
 
 Result: prefix caching cut p95 TTFT by 90% (c=1, c=4) and 96.5% (c=16) on agent-shaped traffic. See `bench/results/01-prefix-cache.md`.
+
+### Phase 2 status: done (2026-10-31)
+
+```bash
+make db-up && make db-reset      # Postgres on :5433 with ShopCo seed data
+make eval TRIALS=5               # 20 tasks x 5 trials, graded on DB state
+make chat CUSTOMER=C001          # talk to the agent; changes roll back
+```
+
+Baseline: 76/100 trials, pass^5 14/20 tasks, 2,667 tokens and 2.7 s p50 per conversation. Refusals 88%, actions 55%: the model often says it will act but doesn't call the tool. Code-level policy checks blocked 20 of 21 wrong writes. See `bench/results/02-shopco-baseline.md`.
 
 ## 10. Key metrics
 

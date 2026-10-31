@@ -290,3 +290,82 @@ nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv -l 2            
 ```
 
 Result: p95 TTFT −90% (c=1, c=4) and −96.5% (c=16); 3.8x throughput at c=16. See `bench/results/01-prefix-cache.md`.
+
+## Stage 8. Logging to the SecondBrain vault
+
+**Goal:** keep a build log in Obsidian, written safely.
+
+Every vault write goes through claude-obsidian's transaction engine. A helper script builds the bundle; nothing touches the vault until `apply`.
+
+```bash
+python3 ~/.kiro/agentdesk-vault/agentdesk_vault_save.py page.md "<log line>" hot.md
+```
+Builds one `save` bundle (session page + `wiki/index.md` + `wiki/log.md` + `wiki/hot.md`), records each file's SHA-256 as a precondition, then runs `transaction inspect`. Inspect validates and prints an `approval_sha256`; it writes nothing.
+
+```bash
+CORE=~/.kiro/vendor/claude-obsidian/scripts/claude-obsidian.py
+python3 $CORE transaction apply BUNDLE.json --vault ~/SecondBrain --approved-plan-sha256 <hash from inspect>
+```
+Applies exactly the inspected plan. If the vault changed since inspect, the SHA-256 preconditions fail (exit 75) and nothing is written.
+
+**Lesson:** "dry-run, then apply the exact hash you reviewed" is the same pattern as `terraform plan -out` + `terraform apply plan`.
+
+## Stage 9. Phase 2: ShopCo tenant, agent loop, evals
+
+**Goal:** a real agent with real tools on real data, graded on database state.
+
+Postgres:
+```bash
+ss -ltn | grep -E ':(5432|5433) '     # which ports are already listening (5432 was in use by another project's container)
+docker pull -q postgres:18
+docker compose -f harness/compose.yaml up -d --wait     # = make db-up; Postgres on host port 5433
+docker exec -i agentdesk-db psql -q -U agentdesk -d shopco -v ON_ERROR_STOP=1 < harness/agentdesk/tenants/shopco/schema.sql
+docker exec agentdesk-db psql -U agentdesk -d shopco -c "select status, count(*) from shopco.orders group by 1"
+```
+- `docker exec -i ... < file` pipes a SQL file into `psql` inside the container.
+- `-v ON_ERROR_STOP=1` makes psql stop at the first SQL error instead of carrying on.
+- `make db-reset` does the same reset from Python (`agentdesk.db.reset`).
+
+Python project:
+```bash
+cd harness
+uv sync                      # create .venv and install deps from pyproject.toml (writes uv.lock)
+uv pip list | grep -i openai # check installed versions
+uv run python -c "..."       # run inside the venv without activating it
+```
+Checked the real `openai` 3.x API surface against vLLM before writing code against it.
+
+Quality gates:
+```bash
+uv run ruff check --fix .    # lint and auto-fix
+uv run ruff format .         # formatter (like gofmt)
+uv run pytest -q             # 41 tests; tool tests run against the real Postgres
+make test                    # Go + Python together
+```
+
+Evals:
+```bash
+make eval TRIALS=1 TASKS=T01,T02,T17     # quick smoke run on a few tasks
+cd harness && nohup uv run agentdesk-eval --trials 5 --concurrency 4 --out ../bench/raw/exp02/baseline.jsonl > ../bench/raw/exp02/baseline.out 2>&1 &
+make chat CUSTOMER=C001                  # talk to the agent yourself; changes roll back unless --commit
+```
+
+Inspecting failures (raw results are JSON lines, one conversation each):
+```bash
+python3 - <<'EOF'
+import json
+for l in open('bench/raw/exp02/baseline.jsonl'):
+    r = json.loads(l)
+    if not r['passed']: print(r['task'], r['problems'])
+EOF
+```
+
+Checking the database by hand:
+```bash
+docker exec agentdesk-db psql -tA -U agentdesk -d shopco -c "select count(*) from shopco.refunds"
+```
+`-t` drops headers, `-A` drops alignment: output is just the value, handy in scripts.
+
+**Bug hit and fixed:** the first smoke eval reported A10002 as already cancelled and A10001 as already refunded. In psycopg 3, `conn.transaction()` when no transaction is open starts a *top-level* transaction and **commits** on exit; the `rollback()` afterwards had nothing left to undo. Tests had been committing real refunds. Fix: callers open `conn.transaction(force_rollback=True)` around the whole conversation (tool calls become savepoints inside it), the registry raises if a tool runs outside a transaction, and the test session asserts the DB still equals the seed at the end.
+
+Result: 76/100 trials pass, pass^5 14/20. Biggest failure: the model *says* it will act but doesn't call the tool. See `bench/results/02-shopco-baseline.md`.
