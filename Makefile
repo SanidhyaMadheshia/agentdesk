@@ -5,7 +5,7 @@ export DOCKER_CONTEXT ?= default
 COMPOSE := docker compose -f serving/compose.yaml
 VLLM    := http://localhost:8000
 
-.PHONY: up up-nocache down logs health test bench db-up db-reset eval chat
+.PHONY: up up-nocache down logs health test bench db-up db-reset eval chat web
 
 up:            ## start vLLM (prefix caching on) and wait until healthy
 	$(COMPOSE) up -d --wait
@@ -34,6 +34,9 @@ db-reset:      ## recreate the shopco schema with seed data
 
 eval:          ## usage: make eval TRIALS=3 TASKS=T01,T02
 	cd harness && uv run agentdesk-eval --trials $(or $(TRIALS),3) $(if $(TASKS),--tasks $(TASKS))
+
+web:           ## test chat UI on http://127.0.0.1:8090 (needs make up + make db-up)
+	cd harness && uv run agentdesk-web
 
 chat:          ## usage: make chat CUSTOMER=C001
 	cd harness && uv run agentdesk-chat $(or $(CUSTOMER),C001)

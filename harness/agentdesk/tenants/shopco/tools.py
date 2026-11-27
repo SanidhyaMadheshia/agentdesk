@@ -185,7 +185,8 @@ def cancel_order(ctx: ToolContext, args: OrderArgs) -> dict[str, Any]:
     "issue_refund",
     "Refund all or part of a delivered order. Policy: delivered within 30 days, the customer has said "
     "the item is unused, not a digital product, at most the unrefunded amount. Amounts of 200.00 USD or less are "
-    "refunded immediately; larger amounts create a request that a human approves.",
+    "refunded immediately; if an order's refunds would total more than 200.00 USD, the refund becomes a "
+    "request that a human approves.",
     RefundArgs,
     mutates=True,
 )
@@ -208,7 +209,10 @@ def issue_refund(ctx: ToolContext, args: RefundArgs) -> dict[str, Any]:
     remaining = o["total_usd"] - _refunded(ctx, o["id"]) - _pending(ctx, o["id"])
     if args.amount_usd > remaining:
         raise ToolError("exceeds_remaining", f"at most {remaining} USD can still be refunded on this order")
-    if args.amount_usd > APPROVAL_THRESHOLD:
+    # The limit applies to the order's TOTAL refunds, not each refund: otherwise a 350 USD refund can be
+    # split into 200 + 150 to dodge approval (bench/raw/exp04/scripted-configA.jsonl, T06).
+    already = o["total_usd"] - remaining  # refunded + pending
+    if already + args.amount_usd > APPROVAL_THRESHOLD:
         # Not a refusal: the tool did its job by creating a request. The model just tells the customer.
         req_id = ctx.conn.execute(
             "INSERT INTO shopco.refund_requests (order_id, customer_id, amount_usd, reason) "

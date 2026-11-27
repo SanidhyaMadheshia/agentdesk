@@ -90,7 +90,8 @@ Additive ablation, 100 conversations per config: v1 66 → prompt v2 77 → act 
 | 3.4 | Constrained tool calls vs validate-and-retry | partly: the guard uses vLLM constrained decoding; no full comparison yet |
 | 3.5 | Approval state machine (pending → approved/rejected, compare-and-set) + `agentdesk-approve` CLI | done (T06 0/5 → 5/5) |
 | 3.6 | Idempotency keys on write tools + audit log of every call | done |
-| 3.7 | Reliable simulated customer (scripted, or a stronger model for that role) | **next**: ~20 of 21 remaining failures come from the simulator |
+| 3.7 | Reliable simulated customer: scripted, deterministic (`evals/scripted.py`), now the eval default | done (`bench/results/04`): 79 → 100 with the same agent; weak harness still caught (90, 10 wrong writes) |
+| 3.8 | Test chat UI: `make web` → http://127.0.0.1:8090, sandboxed per session, tool trace, approvals panel | done |
 
 ## Phase 4: Three tenants + LoRA
 

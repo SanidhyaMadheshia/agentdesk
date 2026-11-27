@@ -1,7 +1,7 @@
 # AgentDesk: Project Context
 
 > Working name. Rename freely.
-> Last updated: 2026-10-31 (phase 3 done)
+> Last updated: 2026-10-31 (phase 3 done, scripted customer, test UI)
 
 This file is the single source of truth for what this project is, why it exists, and how it is built. Read it before starting any work session, and update it when a decision changes.
 
@@ -106,7 +106,8 @@ Final stack: harness → vllm-sr → llm-d → vLLM. The harness keeps the agent
 | `loadgen/` | Go | Agent-shaped traffic generator, records TTFT / ITL / throughput as JSONL |
 | `harness/` | Python | Agent runtime, tool registry, guardrails, state, approval flow |
 | `tenants/` | Python + SQL | Per-tenant tools, schemas, seed data, policy documents |
-| `simuser/` | Python | Simulated-customer agent that drives conversations from task scripts |
+| `harness/agentdesk/simuser.py`, `evals/scripted.py` | Python | Simulated customers: LLM-played and scripted (default) |
+| `harness/agentdesk/web/` | Python + HTML | Test chat UI (stdlib HTTP server, single HTML file) |
 | `evals/` | Python | Task suite, DB-state grading, metrics, CI gate |
 | `finetune/` | Python | Trace collection and LoRA training per tenant |
 | `bench/results/` | Markdown + JSON | Every experiment: config, raw numbers, short write-up |
@@ -241,6 +242,10 @@ Baseline: 76/100 trials, pass^5 14/20 tasks, 2,667 tokens and 2.7 s p50 per conv
 ### Phase 3 status: done (2026-10-31)
 
 Approval requests for refunds over 200, idempotency keys and an audit log of every tool call (always on); prompt v2, an announce-without-acting guard and a tool-side "unused" check (switches). Results 66 → 77 → 81 → 79 trials of 100; prompt v2 gave the largest gain. About 20 of the 21 remaining failures are the simulated customer quitting early or contradicting its goal, so a better customer simulator comes before more harness tuning. See `bench/results/03-harness-hardening.md`.
+
+### Scripted customer and test UI (2026-10-31)
+
+A deterministic scripted customer replaced the LLM customer as the eval default: same agent goes from 79 to 100/100, and a weak harness still fails (90, with 10 wrong refunds). That run also exposed a split-refund approval bypass, now fixed. `make web` serves a test chat UI on http://127.0.0.1:8090; each browser session runs in an uncommitted database transaction. See `bench/results/04-customer-simulator.md`.
 
 ## 10. Key metrics
 

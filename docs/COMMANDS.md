@@ -416,3 +416,54 @@ docker --context default ps            # ask the native engine explicitly
 Fix: the Makefile and bench scripts now `export DOCKER_CONTEXT=default`. That environment variable overrides `docker context use` for those commands only.
 
 Result: 66 → 77 → 81 → 79 (prompt v2, act guard, unused check). See `bench/results/03-harness-hardening.md`.
+
+## Stage 11. Scripted customer and the test chat UI
+
+**Goal:** an eval whose failures point at the agent, and a browser UI to try the agent by hand.
+
+Docker context back to the native engine after Docker Desktop was closed:
+```bash
+docker context show          # was desktop-linux
+docker context use default   # GPU containers live here
+```
+
+Scripted vs LLM customer (experiment 04):
+```bash
+bench/exp04-customer.sh                                        # both customers, 100 conversations each
+cd harness && uv run agentdesk-eval --customer scripted --trials 5   # scripted is now the default
+uv run agentdesk-eval --customer llm --trials 5                # model plays the customer (noisier, more realistic)
+AGENTDESK_PROMPT=v1 AGENTDESK_ACT_GUARD=0 AGENTDESK_REQUIRE_QUOTES=0 \
+  uv run agentdesk-eval --customer scripted --trials 5         # weak harness: does the eval still catch it?
+```
+The weak-harness run found a real bug: a 350 USD refund could be split into 200 + 150 to dodge approval. Fixed by applying the 200 limit to the order's total refunds.
+
+Test chat UI:
+```bash
+make web                     # = cd harness && uv run agentdesk-web; serves http://127.0.0.1:8090
+```
+Open http://127.0.0.1:8090. Pick a customer, toggle prompt/guard/unused check, chat. Each tool call shows its arguments and result; the right panel shows orders, approval requests (with Approve/Reject buttons) and credits **inside your sandbox**. Nothing is committed: "Reset" rolls back.
+
+Driving the API with curl (what the page does):
+```bash
+B=http://127.0.0.1:8090
+curl -s $B/api/customers
+SID=$(curl -s -X POST $B/api/sessions -H 'Content-Type: application/json' -d '{"customer_id":"C001"}' \
+      | python3 -c 'import sys,json; print(json.load(sys.stdin)["session_id"])')
+curl -s -X POST $B/api/sessions/$SID/messages -H 'Content-Type: application/json' -d '{"text":"Refund A10001, it is unused."}'
+curl -s $B/api/sessions/$SID/state
+curl -s -X POST $B/api/sessions/$SID/reset
+```
+`$(...)` captures a command's output into a variable; the inline Python pulls one field out of the JSON.
+
+Running it in the background and stopping it:
+```bash
+cd harness && nohup uv run agentdesk-web > /tmp/agentdesk-web.log 2>&1 &
+pkill -f agentdesk-web       # stop it
+```
+
+Proving the sandbox doesn't leak (should print 0 even after a refund in the UI):
+```bash
+docker exec agentdesk-db psql -tA -U agentdesk -d shopco -c "select count(*) from shopco.refunds where order_id='A10001'"
+```
+
+**Bug the tests caught:** API responses with tool results crashed with "Decimal is not JSON serializable"; the server now encodes with the same `to_json` the model path uses.

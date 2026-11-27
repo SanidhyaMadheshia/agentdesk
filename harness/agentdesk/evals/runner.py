@@ -19,6 +19,7 @@ from dataclasses import asdict
 from agentdesk import db
 from agentdesk.config import Settings
 from agentdesk.evals.grader import grade
+from agentdesk.evals.scripted import ScriptedCustomer
 from agentdesk.evals.tasks import TASKS, Task
 from agentdesk.llm import OpenAICompatLLM
 from agentdesk.simuser import simulate
@@ -27,7 +28,7 @@ from agentdesk.tenants.shopco.tools import TODAY, registry
 from agentdesk.tools import ToolContext
 
 
-def run_trial(task: Task, trial: int, s: Settings, llm: OpenAICompatLLM) -> dict:
+def run_trial(task: Task, trial: int, s: Settings, llm: OpenAICompatLLM, customer: str) -> dict:
     t0 = time.monotonic()
     # Explicit outer transaction, always rolled back. Required: in psycopg 3, conn.transaction()
     # with no transaction open is a TOP-LEVEL transaction that COMMITS. Inside this block the
@@ -41,7 +42,8 @@ def run_trial(task: Task, trial: int, s: Settings, llm: OpenAICompatLLM) -> dict
             conn, task.customer_id, TODAY, f"eval-{task.id}-{trial}", require_quotes=s.require_quotes
         )
         prompt = system_prompt(task.customer_id, name, TODAY.isoformat(), s.prompt_version)
-        conv = simulate(llm, llm, registry, ctx, prompt, task.goal, task.opener, s)
+        user = ScriptedCustomer(task) if customer == "scripted" else llm
+        conv = simulate(llm, user, registry, ctx, prompt, task.goal, task.opener, s)
         v = grade(before, db.state(conn), task, conv.agent_text)
     turns = conv.agent_turns
     return {
@@ -69,11 +71,19 @@ def main() -> None:
     ap.add_argument("--trials", type=int, default=3, help="runs per task (temperature > 0, so results vary)")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--tasks", default="", help="comma-separated ids, e.g. T01,T05 (default: all)")
-    ap.add_argument("--out", default="../bench/raw/exp02/results.jsonl")
+    ap.add_argument("--out", default="../bench/raw/eval/results.jsonl")
+    ap.add_argument(
+        "--customer",
+        choices=["scripted", "llm"],
+        default="scripted",
+        help="scripted = deterministic replies (evals/scripted.py); llm = the model plays the customer",
+    )
     a = ap.parse_args()
 
     s = Settings.from_env()
-    print(f"config      prompt={s.prompt_version} act_guard={s.act_guard} require_quotes={s.require_quotes}")
+    print(
+        f"config      customer={a.customer} prompt={s.prompt_version} act_guard={s.act_guard} require_quotes={s.require_quotes}"
+    )
     llm = OpenAICompatLLM(s)
     wanted = set(filter(None, a.tasks.split(",")))
     tasks = [t for t in TASKS if not wanted or t.id in wanted]
@@ -84,7 +94,7 @@ def main() -> None:
     t0 = time.monotonic()
     results = []
     with ThreadPoolExecutor(a.concurrency) as pool, out.open("w") as f:
-        for r in pool.map(lambda j: run_trial(*j, s, llm), jobs):
+        for r in pool.map(lambda j: run_trial(*j, s, llm, a.customer), jobs):
             results.append(r)
             f.write(json.dumps(r, default=str) + "\n")  # default=str: Decimal/date from tool results
             print(

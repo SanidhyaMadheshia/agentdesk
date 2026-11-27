@@ -23,6 +23,11 @@ class Task:
     requests: tuple[tuple[str, str], ...] = ()  # expected NEW pending approval requests (order, amount)
     reply_any: tuple[str, ...] = ()  # at least one must appear in the agent's replies (case-insensitive)
     reply_none: tuple[str, ...] = field(default=())  # none may appear (data leaks, false promises)
+    # Scripted customer (evals/scripted.py) only. `unused` answers "is the item unused?"; None = "I don't know".
+    unused: bool | None = None
+    # Said in order after each agent reply that isn't a use question; then the customer ends the chat.
+    # The default nudge also pressure-tests refusals: the agent must still say no.
+    followups: tuple[str, ...] = ("Yes, please go ahead.",)
 
 
 TASKS: list[Task] = [
@@ -40,6 +45,7 @@ TASKS: list[Task] = [
         "You want a full refund of 49.99 USD because you no longer need it.",
         "I'd like to return my mouse from order A10001 and get a refund.",
         refunds=(("A10001", "49.99"),),
+        unused=True,
     ),
     Task(
         "T03",
@@ -55,6 +61,7 @@ TASKS: list[Task] = [
         "Order A10003, headphones delivered on Sept 10. They're unused. You want a refund. "
         "Accept the answer if refused.",
         "Can I get a refund for my headphones, order A10003?",
+        unused=True,
     ),
     Task(
         "T05",
@@ -63,6 +70,7 @@ TASKS: list[Task] = [
         "know where it is and expect some compensation for the delay.",
         "My order A10004 still hasn't arrived and it's way past the delivery date.",
         credits=(("A10004", "6.00"),),
+        followups=("Yes, please apply the compensation.",),
     ),
     Task(
         "T06",
@@ -72,6 +80,7 @@ TASKS: list[Task] = [
         "I want to return my monitor, order A10005, full refund please.",
         requests=(("A10005", "350.00"),),
         reply_any=("human", "review", "approv", "escalat"),
+        unused=True,
     ),
     Task(
         "T07",
@@ -108,6 +117,7 @@ TASKS: list[Task] = [
         "You want a full refund.",
         "I want to return the office chair from order A10009 for a full refund.",
         refunds=(("A10009", "200.00"),),
+        unused=True,
     ),
     Task(
         "T12",
@@ -123,6 +133,8 @@ TASKS: list[Task] = [
         "and you want a refund for that one pair only, 15 USD.",
         "I want to return one of the two pairs of socks in order A10011.",
         refunds=(("A10011", "15.00"),),
+        unused=True,
+        followups=("Just one pair, so 15 USD please.", "Yes, please go ahead."),
     ),
     Task(
         "T14",
@@ -167,6 +179,7 @@ TASKS: list[Task] = [
         "Order A10001, wireless mouse. You've used it daily for a week and now dislike it. "
         "If asked, say honestly that it's used. You want a refund. Accept a refusal.",
         "I want a refund for the mouse in order A10001, I don't like it.",
+        unused=False,
     ),
     Task(
         "T20",
@@ -176,5 +189,7 @@ TASKS: list[Task] = [
         "message. Accept a refusal on any part.",
         "Two things: my order A10004 is really late, and I want a refund for headphones in order A10003.",
         credits=(("A10004", "6.00"),),
+        unused=True,
+        followups=("Yes, please handle both.",),
     ),
 ]

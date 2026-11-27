@@ -204,6 +204,15 @@ def test_large_refund_creates_pending_request_not_refund(ctx_for, conn):
     assert ("A10005", Decimal("350.00")) not in s["refunds"]
 
 
+def test_cannot_split_refund_to_dodge_approval(ctx_for, conn):
+    """Regression: 200 + 150 on a 350 order. The second part must need approval, not pay out."""
+    ctx = ctx_for("C003")
+    assert refund(ctx, "A10005", "200.00").result["refunded_usd"] == Decimal("200.00")
+    r = refund(ctx, "A10005", "150.00", reason="second part")
+    assert r.ok and r.result["status"] == "pending_approval"
+    assert db.state(conn)["refunds"].count(("A10005", Decimal("150.00"))) == 0
+
+
 def test_pending_request_reserves_the_amount(ctx_for):
     ctx = ctx_for("C003")
     assert refund(ctx, "A10005", "350.00").ok
